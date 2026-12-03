@@ -1,4 +1,4 @@
-import { adminCollectionFilesUrl, adminMutationRequest, apiRequest, normalizeError } from "../api.js";
+import { adminCollectionFilesUrl, adminCollectionUrl, adminMutationRequest, apiRequest, normalizeError } from "../api.js";
 import { canAdminAction } from "../auth.js";
 import { confirmDialog } from "../dialog.js";
 import { SLOW_SERVER_TEXT, appendText, clearNode, createButton, createEl, formatBytes, formatCount, formatDateTime, showErrorToast, showToast, startSlowNotice } from "../dom.js";
@@ -11,6 +11,12 @@ import { reindexCollection, renderCollectionIndexStateBanner } from "./inspector
 
 export function resetFilesTab() {
     state.files = { collectionId: null, data: null, loading: false, uploading: false, error: null, rejected: [] };
+    const picker = document.getElementById("localFolderPicker");
+    if (picker) {
+        picker.classList.add("hidden");
+        clearNode(picker);
+        document.getElementById("btnLocalFolders").setAttribute("aria-expanded", "false");
+    }
     renderCollectionFiles();
 }
 
@@ -65,7 +71,8 @@ export function renderCollectionFiles() {
     if (!elements.tabFiles) return;
     const files = state.files || {};
     const data = files.data;
-    const canManage = canAdminAction("manageDocuments");
+    const canManage = !data?.readOnly && canAdminAction("manageDocuments");
+    document.getElementById("localFolderControls")?.classList.toggle("hidden", !state.selectedCollection || !canAdminAction("updateCollection"));
     clearNode(elements.filesList);
     clearNode(elements.filesRejected);
     elements.filesRejected.classList.add("hidden");
@@ -79,7 +86,9 @@ export function renderCollectionFiles() {
         return;
     }
 
-    elements.filesIntro.textContent = "Documents of this collection. Uploading a file with an existing name replaces it. Re-index after changes to make them searchable.";
+    elements.filesIntro.textContent = data.readOnly
+        ? "Read-only local folder. Edit documents in their original folder, then re-index to update search."
+        : "Documents of this collection. Uploading a file with an existing name replaces it. Re-index after changes to make them searchable.";
 
     elements.filesDropZone.classList.toggle("hidden", !canManage);
     elements.filesDropZone.classList.toggle("opacity-50", Boolean(files.uploading));
@@ -88,10 +97,12 @@ export function renderCollectionFiles() {
 
     const indexState = data.indexState || state.selectedCollection?.indexState;
     const fileCount = Array.isArray(data.files) ? data.files.length : 0;
-    const needsIndex = fileCount > 0 && (indexState?.documentsChanged || indexState?.status === "no_active_index");
+    const needsIndex = fileCount > 0 && (data.readOnly || indexState?.documentsChanged || indexState?.status === "no_active_index");
     elements.filesChangedBanner.classList.toggle("hidden", !needsIndex);
     if (needsIndex) {
-        elements.filesChangedText.textContent = indexState?.status === "no_active_index"
+        elements.filesChangedText.textContent = data.readOnly
+            ? "Re-index to pick up changes in the local folder."
+            : indexState?.status === "no_active_index"
             ? "These documents are not indexed yet. Re-index to make them searchable."
             : "Documents changed since the last index. Re-index to search the current documents.";
         const canReindex = canAdminAction("reindexCollection");
@@ -113,7 +124,7 @@ export function renderCollectionFiles() {
         elements.filesList.appendChild(createEl(
             "p",
             "text-sm text-slate-500 italic",
-            canManage ? "No documents yet. Drop files above to upload them." : "No documents yet.",
+            data.readOnly ? "No documents found in the local folder." : canManage ? "No documents yet. Drop files above to upload them." : "No documents yet.",
         ));
         return;
     }
@@ -130,7 +141,7 @@ export function renderCollectionFiles() {
     data.files.forEach((file) => {
         const row = createEl("tr", "hover:bg-slate-50");
         const nameCell = createEl("td", "px-3 py-2 text-slate-800 break-all");
-        appendText(nameCell, file.name);
+        appendText(nameCell, data.readOnly ? localSourceDisplayName(file.name) : file.name);
         if (!file.supported) nameCell.appendChild(createEl("span", "ml-2 text-xs text-amber-600", "(not indexed)"));
         row.appendChild(nameCell);
         row.appendChild(createEl("td", "px-3 py-2 text-slate-500 whitespace-nowrap", formatBytes(file.sizeBytes)));
@@ -237,6 +248,7 @@ export async function deleteCollectionDocument(fileName) {
 }
 
 export function bindDocumentsTabEvents() {
+    document.getElementById("btnLocalFolders")?.addEventListener("click", openLocalFolderPicker);
     const zone = elements.filesDropZone;
     if (zone) {
         ["dragenter", "dragover"].forEach((type) => zone.addEventListener(type, (event) => {
@@ -258,4 +270,127 @@ export function bindDocumentsTabEvents() {
         });
     });
     elements.btnFilesReindex?.addEventListener("click", () => reindexCollection());
+}
+
+function localSourceDisplayName(path) {
+    return path.replace(/^([A-Z])(?: - \1--| drive) \[[a-f0-9]{10}\](?=\/|$)/, "$1");
+}
+
+async function openLocalFolderPicker(event) {
+    const button = event.currentTarget;
+    const picker = document.getElementById("localFolderPicker");
+    const id = state.selectedCollection?.id;
+    if (!id) return;
+    picker.classList.toggle("hidden");
+    const opened = !picker.classList.contains("hidden");
+    button.setAttribute("aria-expanded", String(opened));
+    clearNode(picker);
+    if (!opened) return;
+
+    const panel = createEl("div", "space-y-4");
+    const status = createEl("p", "text-slate-500", "Loading folders...");
+    status.setAttribute("role", "status");
+    panel.appendChild(status);
+    picker.appendChild(panel);
+    const url = adminCollectionUrl(id);
+    const selected = new Set();
+    const buttonStyle = "rounded border border-slate-300 px-3 py-1 text-slate-700 hover:bg-slate-50 disabled:opacity-50";
+    const isCurrent = () => state.selectedCollection?.id === id && panel.parentNode === picker && !picker.classList.contains("hidden");
+    let navigationRequest = 0;
+
+    async function browse(folder, initialize = false) {
+        const request = ++navigationRequest;
+        status.textContent = "Loading folders...";
+        try {
+            const result = await apiRequest(`${url}/local-folders?folder=${encodeURIComponent(folder)}`);
+            if (!isCurrent() || request !== navigationRequest) return;
+            if (initialize) result.selected.forEach((name) => selected.add(name));
+            clearNode(panel);
+            panel.appendChild(status);
+            status.textContent = result.enabled ? "" : "The server operator has not configured a local source directory.";
+            if (result.enabled) {
+                const browser = createEl("div", "rounded-lg border border-slate-200");
+                const toolbar = createEl("div", "flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 p-3");
+                const breadcrumbs = createEl("nav", "flex flex-wrap items-center gap-2");
+                breadcrumbs.setAttribute("aria-label", "Folder path");
+                const segments = folder === "." ? [] : folder.split("/");
+                ["Local source root", ...segments].forEach((name, index) => {
+                    if (index > 0) breadcrumbs.appendChild(createEl("span", "text-slate-400", "/"));
+                    const label = index === 1 ? localSourceDisplayName(name) : name;
+                    if (index === segments.length) {
+                        const current = createEl("span", "break-all font-semibold text-slate-800", label);
+                        current.setAttribute("aria-current", "location");
+                        breadcrumbs.appendChild(current);
+                    } else {
+                        const destination = segments.slice(0, index).join("/") || ".";
+                        breadcrumbs.appendChild(createButton(label, "break-all font-medium text-indigo-700 hover:underline", () => browse(destination)));
+                    }
+                });
+                toolbar.appendChild(breadcrumbs);
+                toolbar.appendChild(createButton("Add this folder", buttonStyle, () => {
+                    selected.add(folder);
+                    renderSelection();
+                }));
+                browser.appendChild(toolbar);
+                const children = createEl("ul", "max-h-64 divide-y divide-slate-200 overflow-y-auto");
+                if (result.folders.length === 0) {
+                    children.appendChild(createEl("li", "px-4 py-3 text-slate-500", "No subfolders."));
+                }
+                for (const name of result.folders) {
+                    const item = createEl("li", "");
+                    const row = createButton("", "flex w-full items-center justify-between gap-2 px-4 py-2 text-left text-slate-700 hover:bg-slate-50", () => browse(folder === "." ? name : `${folder}/${name}`));
+                    const arrow = createEl("span", "shrink-0 text-slate-400", "›");
+                    arrow.setAttribute("aria-hidden", "true");
+                    const label = folder === "." ? localSourceDisplayName(name) : name;
+                    row.append(createEl("span", "break-all", label), arrow);
+                    item.appendChild(row);
+                    children.appendChild(item);
+                }
+                browser.appendChild(children);
+                panel.appendChild(browser);
+            }
+            const selectedSection = createEl("div", "space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3");
+            const selection = createEl("ul", "space-y-2");
+            selectedSection.appendChild(createEl("p", "font-semibold text-slate-800", "Selected folders"));
+            selectedSection.appendChild(selection);
+            panel.appendChild(selectedSection);
+            function renderSelection() {
+                clearNode(selection);
+                if (selected.size === 0) selection.appendChild(createEl("li", "text-slate-500", "No folders selected."));
+                for (const name of selected) {
+                    const label = name === "." ? "Local source root" : localSourceDisplayName(name);
+                    const item = createEl("li", "flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2");
+                    item.appendChild(createEl("span", "break-all", label));
+                    item.appendChild(createButton("Remove", "shrink-0 rounded border border-red-100 bg-red-50 px-3 py-1 font-semibold text-red-700", () => {
+                        selected.delete(name);
+                        renderSelection();
+                    }, { title: `Remove ${label}` }));
+                    selection.appendChild(item);
+                }
+            }
+            renderSelection();
+            const footer = createEl("div", "flex justify-end border-t border-slate-200 pt-3");
+            const save = createButton("Save folders", "rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50", async () => {
+                save.disabled = true;
+                try {
+                    await adminMutationRequest(url, { method: "PATCH", body: JSON.stringify({ localFolders: [...selected] }) });
+                    if (!isCurrent()) return;
+                    picker.classList.add("hidden");
+                    button.setAttribute("aria-expanded", "false");
+                    clearNode(picker);
+                    showToast("Folder selection saved. Re-index to update search.", "success");
+                    await refreshSelectedCollectionAfterFileChange();
+                } catch (error) {
+                    if (isCurrent()) status.textContent = normalizeError(error).message;
+                } finally {
+                    save.disabled = false;
+                }
+            });
+            footer.appendChild(save);
+            panel.appendChild(footer);
+        } catch (error) {
+            if (isCurrent() && request === navigationRequest) status.textContent = normalizeError(error).message;
+        }
+    }
+    await browse(".", true);
 }

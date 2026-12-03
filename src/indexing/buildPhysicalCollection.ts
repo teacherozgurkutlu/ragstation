@@ -1,6 +1,6 @@
 import path from "node:path";
 import { analyzeIndexingSource, SUPPORTED_EXTENSIONS, type LoadedFile } from "../ingestion/pipeline.js";
-import { collectionFolder } from "../documents/collectionFiles.js";
+import { collectionDocumentSource } from "../documents/collectionFiles.js";
 import { getSharedParser, type SourceParser } from "../ingestion/parsingWorkerHost.js";
 import {
   createPhysicalChromaCollection,
@@ -314,8 +314,7 @@ export async function buildPhysicalCollection(input: {
       return parser.loadFile(file);
     };
 
-    // The collection's own folder of uploaded documents; it does not exist until the first upload.
-    const sourceFolder = collectionFolder(runtimeConfig, collection.id);
+    const { folder: sourceFolder, folders, readOnly } = await collectionDocumentSource(runtimeConfig, collection.id, collection.localFolders);
     log(`Analyzing indexing source from ${sourceFolder}`);
     await onEvent?.({
       status: "running",
@@ -332,13 +331,14 @@ export async function buildPhysicalCollection(input: {
     });
     const analysis = await loadSource({
       sourcePath: sourceFolder,
+      ...(folders ? { sourceFolders: folders } : {}),
       logEvent: input.logEvent,
       loadFile,
       signal,
     }).catch((error: unknown) => {
       // Only the collection's own folder missing means "nothing uploaded yet"; any other missing path is a real error.
       const missing = error as NodeJS.ErrnoException;
-      if (missing?.code === "ENOENT" && missing.path && path.resolve(missing.path) === path.resolve(sourceFolder)) {
+      if (!readOnly && missing?.code === "ENOENT" && missing.path && path.resolve(missing.path) === path.resolve(sourceFolder)) {
         throw new Error(NO_DOCUMENTS_MESSAGE);
       }
       throw error;
@@ -394,7 +394,7 @@ export async function buildPhysicalCollection(input: {
     const documents = analysis.documents;
 
     if (documents.length === 0) {
-      throw new Error(NO_DOCUMENTS_MESSAGE);
+      throw new Error(readOnly ? "The local folder has no indexable documents." : NO_DOCUMENTS_MESSAGE);
     }
 
     if (signal?.aborted) throw new Error("Build aborted");

@@ -172,6 +172,34 @@ Each collection you create gets its own folder for documents. You add documents 
 
 After you upload documents, the Documents tab asks you to re-index again. Re-indexing builds a new index in the background, and searches keep using the old one until it is ready. Only new and changed files are read and embedded again; unchanged ones are copied from the current index (tick **Rebuild everything** in the confirmation to redo them all). A deleted document leaves the search results right away; no re-index is needed.
 
+**Read documents directly from local folders.** With Docker on Windows, run the PowerShell setup script from a source checkout:
+
+```powershell
+powershell.exe -NoProfile -STA -ExecutionPolicy RemoteSigned -File .\scripts\start-local-sources.ps1 -Build
+```
+
+Choose a folder in the Windows folder picker for each source you want to expose. Click **Cancel** when you have finished choosing folders. The script saves the read-only mounts in `.local/compose.sources.json` and starts Docker Compose. On later starts the script reuses those mounts. To replace the selection, run it again with `-ChooseFolders`. Use the script when starting this Docker project so Compose includes the generated file.
+
+To configure sources manually, set `RAG_LOCAL_SOURCE_ROOT` to an absolute path on the machine running the backend. For Docker, mount a parent directory read-only once and set the variable to the container path. For example, add this configuration using a Compose override:
+
+```yaml
+services:
+  backend:
+    environment:
+      RAG_LOCAL_SOURCE_ROOT: /sources
+    volumes:
+      - type: bind
+        source: "D:/Documents/RAG"
+        target: /sources
+        read_only: true
+        bind:
+          create_host_path: false
+```
+
+For example, save the override as `compose.local-sources.yml` and apply it with `docker compose -f docker-compose.yml -f compose.local-sources.yml up -d`. When testing from a source checkout, add `--build` to use the code in that checkout. For a native installation, start the backend with the updated environment.
+
+Open a collection's **Documents** tab, click **Choose local folders**, browse to each folder, and click **Add this folder**. Save the selection and click **Re-index now**. The indexer reads the selected folders and their subfolders in place. It stores extracted passages and embeddings in the index. Manage the original files on the host and re-index after changes. Removing all selected folders switches the collection back to its uploaded documents. Use a dedicated source root containing only folders the server may read.
+
 **The same over the API** (the admin panel uses exactly these endpoints). Sign-in is always on, so admin calls need the session cookie, and every change also needs a one-time action token for its method and path:
 
 ```bash

@@ -60,6 +60,8 @@ import {
   placeUploadedFile,
   removeCollectionFolder,
   collectionFolder,
+  collectionDocumentSource,
+  resolveLocalFolder,
   type RejectedUpload,
 } from "../documents/collectionFiles.js";
 import { SUPPORTED_EXTENSIONS } from "../ingestion/pipeline.js";
@@ -97,7 +99,7 @@ export function changedCollectionFields(before: RagCollection, after: RagCollect
   const fields: Array<keyof RagCollection> = [
     "displayName", "description", "status", "embeddingProvider", "embeddingModel", "embeddingServiceId",
     "distanceMetric", "chromaCollectionConfiguration", "chunkSize", "chunkOverlap", "retrievalK", "retrievalDistanceThreshold",
-    "systemPrompt",
+    "systemPrompt", "localFolders",
   ];
   return fields.filter((field) => JSON.stringify(before[field] ?? null) !== JSON.stringify(after[field] ?? null));
 }
@@ -959,6 +961,17 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
       const context = res.locals.requestContext as RequestContext;
       const existing = await requireVisibleCollection(context, collectionId);
+      if (parsed.data.localFolders !== undefined) {
+        const activeJob = await deps.registry!.getActiveJobForCollection(context, collectionId);
+        if (activeJob && (activeJob.status === "queued" || activeJob.status === "running")) {
+          throw new HttpError(409, "COLLECTION_INDEX_ALREADY_RUNNING", "Change folders after indexing finishes.");
+        }
+        try {
+          await collectionDocumentSource(runtimeConfig, collectionId, parsed.data.localFolders);
+        } catch {
+          throw new HttpError(400, "INVALID_REQUEST_BODY", "Select folders under the configured local source root.");
+        }
+      }
       assertChunkSettings({
         chunkSize: parsed.data.chunkSize ?? existing.chunkSize,
         chunkOverlap: parsed.data.chunkOverlap ?? existing.chunkOverlap,
@@ -999,15 +1012,44 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
 
   // ---- Documents of a collection (files API) ----
 
+  router.get("/collections/:collectionId/local-folders", requireRegistry, requireUpdateCollection, async (req, res, next) => {
+    try {
+      const collection = await requireVisibleCollection(res.locals.requestContext as RequestContext, req.params.collectionId as string);
+      const root = runtimeConfig.localSourceRoot;
+      const selected = collection.localFolders ?? [];
+      if (!root) {
+        res.json({ enabled: false, selected, folders: [] });
+        return;
+      }
+      const relative = req.query.folder ?? ".";
+      if (typeof relative !== "string" || relative.length > 1024) {
+        throw new HttpError(400, "INVALID_REQUEST_BODY", "Invalid local folder.");
+      }
+      try {
+        const folder = await resolveLocalFolder(root, relative);
+        const entries = await fs.readdir(folder, { withFileTypes: true });
+        const folders = entries.filter((item) => item.isDirectory() && !item.name.startsWith(".") && item.name !== "node_modules")
+          .map((item) => item.name).sort((a, b) => a.localeCompare(b));
+        res.json({ enabled: true, selected, folders });
+      } catch {
+        throw new HttpError(400, "INVALID_REQUEST_BODY", "The local folder is unavailable.");
+      }
+    } catch (error) {
+      next(error);
+    }
+  });
+
   router.get("/collections/:collectionId/files", requireRegistry, async (req, res, next) => {
     try {
       const collectionId = req.params.collectionId as string;
       const context = res.locals.requestContext as RequestContext;
       const collection = await requireVisibleCollection(context, collectionId);
-      const files = await listCollectionFiles(collectionFolder(runtimeConfig, collection.id));
+      const { folder, folders, readOnly } = await collectionDocumentSource(runtimeConfig, collection.id, collection.localFolders);
+      const files = await listCollectionFiles(folder, { folders, allowMissing: !readOnly });
       res.json({
         collectionId,
         files,
+        ...(readOnly ? { readOnly: true } : {}),
         fileCount: files.length,
         totalBytes: files.reduce((sum, file) => sum + file.sizeBytes, 0),
         indexState: collection.indexState,
@@ -1020,6 +1062,9 @@ export function createAdminRouter(deps: AppDependencies, runtimeConfig: Resolved
   /** Checks shared by upload and delete: visible, and no index job reading the folder. */
   async function requireWritableCollection(context: RequestContext, collectionId: string) {
     const collection = await requireVisibleCollection(context, collectionId);
+    if (collection.localFolders?.length) {
+      throw new HttpError(409, "READ_ONLY_DOCUMENT_SOURCE", "Manage these documents in the configured local folder.");
+    }
     const activeJob = await deps.registry!.getActiveJobForCollection(context, collectionId);
     if (activeJob && (activeJob.status === "queued" || activeJob.status === "running")) {
       throw new HttpError(

@@ -128,6 +128,7 @@ const ADMIN_ROUTE_PATTERNS: Array<{
   { method: "DELETE", pattern: /^\/v1\/admin\/collections\/[^/]+\/?$/, capability: "deleteCollection", actionTokenRequired: true },
   { method: "POST", pattern: /^\/v1\/admin\/collections\/[^/]+\/reindex\/?$/, capability: "reindexCollection", actionTokenRequired: true },
   { method: "GET", pattern: /^\/v1\/admin\/collections\/[^/]+\/files\/?$/, capability: "read", actionTokenRequired: false },
+  { method: "GET", pattern: /^\/v1\/admin\/collections\/[^/]+\/local-folders\/?$/, capability: "updateCollection", actionTokenRequired: false },
   { method: "POST", pattern: /^\/v1\/admin\/collections\/[^/]+\/files\/?$/, capability: "manageDocuments", actionTokenRequired: true },
   { method: "DELETE", pattern: /^\/v1\/admin\/collections\/[^/]+\/files\/[^/]+\/?$/, capability: "manageDocuments", actionTokenRequired: true },
   // Access keys (and code samples that show one) are admin-only; samples with a placeholder need read only.

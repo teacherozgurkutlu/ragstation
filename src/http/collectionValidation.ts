@@ -6,7 +6,7 @@ import type {
   UpdateCollectionPatch,
 } from "../collections/types.js";
 import type { ResolvedConfig } from "../config.js";
-import { collectionFolder, listCollectionFiles } from "../documents/collectionFiles.js";
+import { collectionDocumentSource, listCollectionFiles } from "../documents/collectionFiles.js";
 import { checkChromaHealth } from "../rag.js";
 import {
   checkEmbeddingTarget,
@@ -58,6 +58,7 @@ export type CollectionValidationDraft = {
   changedFields: string[];
   activePhysicalCollection?: string;
   activeVersion?: string;
+  localFolders?: string[];
 };
 
 export type CollectionValidationHealthChecks = {
@@ -283,6 +284,7 @@ export function buildUpdateValidationDraft(
     changedFields,
     activePhysicalCollection: collection.activePhysicalCollection,
     activeVersion: collection.activeVersion,
+    localFolders: patch.localFolders ?? collection.localFolders,
   };
 }
 
@@ -304,13 +306,19 @@ async function analyzeSourcePath(
     settingsChange ? { blockers: [], warnings: [issue] } : { blockers: [issue], warnings: [] };
 
   const noDocuments = (): CollectionValidationIssue =>
-    makeIssue("NO_INDEXABLE_DOCUMENTS", "This collection has no documents.", runtimeConfig, UPLOAD_DOCUMENTS_ACTION);
+    makeIssue("NO_INDEXABLE_DOCUMENTS", "This collection has no documents.", runtimeConfig, runtimeConfig.localSourceRoot
+      ? "In Documents, choose and save local folders or upload documents, then re-index."
+      : UPLOAD_DOCUMENTS_ACTION);
 
   try {
     // Only whether a supported file is there: reading (and parsing) them is the index job's work, in the parsing
     // worker. A missing folder (nothing uploaded yet) lists no files. A file without text still fails the job.
-    const files = await listCollectionFiles(collectionFolder(runtimeConfig, draft.id));
-    return files.some((file) => file.supported) ? { blockers: [], warnings: [] } : issues(noDocuments());
+    const { folder, folders, readOnly } = await collectionDocumentSource(runtimeConfig, draft.id, draft.localFolders);
+    const files = await listCollectionFiles(folder, { folders, allowMissing: !readOnly });
+    if (files.some((file) => file.supported)) return { blockers: [], warnings: [] };
+    return issues(readOnly
+      ? makeIssue("NO_INDEXABLE_DOCUMENTS", "The local folder has no supported documents.", runtimeConfig)
+      : noDocuments());
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return issues(

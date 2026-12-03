@@ -48,6 +48,7 @@ export const MACHINE_ENV = {
   embeddingCacheDir: "RAG_EMBEDDING_CACHE_DIR",
   builtinThreads: "RAG_EMBEDDING_BUILTIN_THREADS",
   sampleCollection: "RAG_SAMPLE_COLLECTION",
+  localSourceRoot: "RAG_LOCAL_SOURCE_ROOT",
 } as const;
 
 function envValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
@@ -103,6 +104,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd = process.c
   if (!z.string().url().safeParse(chromaUrl).success) {
     throw new Error(`Invalid ${MACHINE_ENV.chromaUrl}: expected a URL such as http://localhost:8000, got "${chromaUrl}".`);
   }
+  const localSourceRoot = envValue(env, MACHINE_ENV.localSourceRoot);
+  if (localSourceRoot && (!path.isAbsolute(localSourceRoot) || localSourceRoot.includes("\0"))) {
+    throw new Error("Invalid RAG_LOCAL_SOURCE_ROOT: expected an absolute directory path.");
+  }
   const defaults = SETTING_DEFAULTS;
   const collectionDefaults = {
     distanceMetric: defaults.distanceMetric,
@@ -131,6 +136,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd = process.c
     sampleCollectionEnabled: envBoolean(env, MACHINE_ENV.sampleCollection, true),
     /** Every collection's uploaded documents live in `<uploadsDir>/<collection id>`. */
     uploadsDir: path.resolve(cwd, UPLOADS_DIR),
+    localSourceRoot,
     readyTimeoutMs: READY_TIMEOUT_MS,
 
     // ---- Panel settings (src/settings.ts applies the saved values onto these fields, at start and on every save) ----

@@ -67,6 +67,7 @@ type CollectionRow = {
   display_name: string;
   description: string | null;
   system_prompt: string | null;
+  local_folders_json: string;
   status: CollectionStatus;
   active_physical_collection: string | null;
   active_version: string | null;
@@ -266,6 +267,7 @@ function initializeSchema(db: SqliteDatabase): void {
       display_name TEXT NOT NULL,
       description TEXT,
       system_prompt TEXT,
+      local_folders_json TEXT NOT NULL DEFAULT '[]',
       status TEXT NOT NULL,
       active_physical_collection TEXT,
       active_version TEXT,
@@ -484,6 +486,7 @@ function initializeSchema(db: SqliteDatabase): void {
 function migrateSchema(db: SqliteDatabase): void {
   // A collection's own system prompt for answers.
   ensureColumn(db, "collections", "system_prompt", "TEXT");
+  ensureColumn(db, "collections", "local_folders_json", "TEXT NOT NULL DEFAULT '[]'");
   // Incremental re-index (mode, full rebuild reason, reuse counts).
   ensureColumn(db, "index_jobs", "requested_mode", "TEXT NOT NULL DEFAULT 'auto'");
   ensureColumn(db, "index_jobs", "index_mode", "TEXT");
@@ -1467,6 +1470,10 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
     addPatch("displayName", "display_name", patch.displayName, updates, values);
     addNullablePatch("description", "description", patch.description, updates, values);
     addNullablePatch("systemPrompt", "system_prompt", patch.systemPrompt, updates, values);
+    if (patch.localFolders !== undefined) {
+      addPatch("localFolders", "local_folders_json", JSON.stringify(patch.localFolders), updates, values);
+      updates.push("documents_changed = 1");
+    }
     addPatch("status", "status", patch.status, updates, values);
     addPatch("embeddingProvider", "embedding_provider", patch.embeddingProvider, updates, values);
     addPatch("embeddingModel", "embedding_model", patch.embeddingModel, updates, values);
@@ -1531,11 +1538,19 @@ class SqliteCollectionRegistry implements CollectionRegistry, AdminUserStore, Se
 
     updates.push("updated_at = @updatedAt");
 
-    this.db.prepare(`
+    const jobGuard = patch.localFolders === undefined ? "" : `
+      AND NOT EXISTS (
+        SELECT 1 FROM index_jobs
+        WHERE tenant_id = @tenantId AND collection_id = @id AND status IN ('queued', 'running')
+      )`;
+    const result = this.db.prepare(`
       UPDATE collections
       SET ${updates.join(", ")}
-      WHERE tenant_id = @tenantId AND id = @id
+      WHERE tenant_id = @tenantId AND id = @id ${jobGuard}
     `).run(values);
+    if (patch.localFolders !== undefined && result.changes === 0) {
+      throw Object.assign(new Error("Change folders after indexing finishes."), { code: "COLLECTION_INDEX_ALREADY_RUNNING" });
+    }
 
     const updated = await this.getVisibleCollection(context, collectionId);
     if (!updated) {
@@ -2591,6 +2606,7 @@ function mapCollectionRow(row: CollectionRow): RagCollection {
     displayName: row.display_name,
     description: row.description ?? undefined,
     systemPrompt: row.system_prompt ?? undefined,
+    ...(row.local_folders_json !== "[]" ? { localFolders: JSON.parse(row.local_folders_json) as string[] } : {}),
     status: row.status,
     activePhysicalCollection: row.active_physical_collection ?? undefined,
     activeVersion: row.active_version ?? undefined,

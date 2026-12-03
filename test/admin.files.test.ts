@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -14,7 +14,9 @@ import { createAdminAuthService, type AdminAuthService } from "../src/http/admin
 import { openTestAdminAuth } from "./helpers/testAdminAuth.js";
 import { seedAdminUsers, TEST_PASSWORD } from "./helpers/authSession.js";
 import { checkUploadName } from "../src/documents/collectionFiles.js";
+import { buildPhysicalCollection } from "../src/indexing/buildPhysicalCollection.js";
 import type { IndexJobRunner } from "../src/indexing/jobRunner.js";
+import { inProcessParser } from "../src/ingestion/parsingWorkerHost.js";
 
 const stubEmbeddingTarget = async () => ({
   provider: "builtin" as const,
@@ -86,6 +88,14 @@ describe("collection files API", () => {
     return response.json() as Promise<any>;
   }
 
+  function selectLocalFolders(collectionId: string, localFolders: string[]) {
+    return fetch(`${baseUrl}/v1/admin/collections/${collectionId}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ localFolders }),
+    });
+  }
+
   beforeEach(async () => {
     projectRoot = await mkdtemp(path.join(os.tmpdir(), "ragstation-files-"));
     await mkdir(path.join(projectRoot, "data"), { recursive: true });
@@ -153,6 +163,97 @@ describe("collection files API", () => {
     // No temp files are left behind.
     const { readdir } = await import("node:fs/promises");
     assert.deepEqual(await readdir(folder), ["guide.md"]);
+  });
+
+  it("saves a browsed local folder and lists only its nested documents as read-only", async () => {
+    const localSourceRoot = path.join(projectRoot, "sources");
+    const drive = "D - D-- [25176a6232]";
+    const source = `${drive}/docs`;
+    const nested = path.join(localSourceRoot, source, "subfolder");
+    await mkdir(nested, { recursive: true });
+    await writeFile(path.join(nested, "local.txt"), "Local document");
+    await writeFile(path.join(localSourceRoot, drive, "outside.txt"), "Outside the selection");
+    await start({ localSourceRoot });
+    const id = await createCollection();
+    const folderUrl = `${baseUrl}/v1/admin/collections/${id}/local-folders`;
+    const root = await fetch(folderUrl);
+    assert.equal(root.status, 200);
+    assert.deepEqual(await root.json(), { enabled: true, selected: [], folders: [drive] });
+    const driveFolders = await fetch(`${folderUrl}?folder=${encodeURIComponent(drive)}`);
+    assert.equal(driveFolders.status, 200);
+    assert.deepEqual(await driveFolders.json(), { enabled: true, selected: [], folders: ["docs"] });
+
+    assert.equal((await selectLocalFolders(id, [source])).status, 200);
+    assert.equal((await selectLocalFolders(id, ["missing"])).status, 400);
+    const saved = await fetch(folderUrl);
+    assert.deepEqual(await saved.json(), { enabled: true, selected: [source], folders: [drive] });
+    const listed = await listFiles(id);
+    assert.equal(listed.readOnly, true);
+    assert.deepEqual(listed.files.map((file: any) => file.name), [`${source}/subfolder/local.txt`]);
+    assert.equal((await upload(id, [{ name: "new.txt", content: "Upload" }])).status, 409);
+  });
+
+  it("reports an unavailable saved local folder and recovers when the mount returns", async () => {
+    const localSourceRoot = path.join(projectRoot, "sources");
+    const source = path.join(localSourceRoot, "docs");
+    const detached = path.join(projectRoot, "detached");
+    await mkdir(source, { recursive: true });
+    await start({ localSourceRoot });
+    const id = await createCollection();
+    assert.equal((await selectLocalFolders(id, ["docs"])).status, 200);
+
+    await rename(localSourceRoot, detached);
+    const unavailable = await fetch(`${baseUrl}/v1/admin/collections/${id}/files`);
+    assert.equal(unavailable.status, 500);
+    assert.match((await unavailable.json() as { message: string }).message, /A saved local folder is unavailable/);
+
+    await rename(detached, localSourceRoot);
+    assert.equal((await listFiles(id)).readOnly, true);
+  });
+
+  it("indexes documents from saved local folders and excludes uploads and unselected folders", async () => {
+    const localSourceRoot = path.join(projectRoot, "sources");
+    await mkdir(path.join(localSourceRoot, "first", "nested"), { recursive: true });
+    await mkdir(path.join(localSourceRoot, "second"));
+    await mkdir(path.join(localSourceRoot, "unselected"));
+    await writeFile(path.join(localSourceRoot, "first", "nested", "a.txt"), "First local document");
+    await writeFile(path.join(localSourceRoot, "second", "b.txt"), "Second local document");
+    await writeFile(path.join(localSourceRoot, "unselected", "c.txt"), "Unselected document");
+    await start({ localSourceRoot });
+    const id = await createCollection();
+    assert.equal((await upload(id, [{ name: "uploaded.txt", content: "Uploaded document" }])).status, 201);
+    assert.equal((await selectLocalFolders(id, ["first", "first/nested", "second"])).status, 200);
+    const context = { tenantId: "default", userId: "local-dev", requestId: "r" };
+    const collection = await registry.getVisibleCollection(context, id);
+    assert.ok(collection);
+
+    const indexedTexts: string[] = [];
+    const result = await buildPhysicalCollection({
+      collection,
+      targetPhysicalCollection: "local_documents_test",
+      targetVersion: "20260604t120000_001z",
+      runtimeConfig: liveConfig,
+      jobId: "job-local-documents",
+      log: () => {},
+      deps: {
+        parser: inProcessParser,
+        getEmbeddings: () => ({
+          embedDocuments: async (texts: string[]) => texts.map(() => [0]),
+        }) as any,
+        createPhysicalChromaCollection: async () => {},
+        createVectorStore: () => ({
+          addVectors: async (_vectors: number[][], documents: Array<{ pageContent: string }>) => {
+            indexedTexts.push(...documents.map((document) => document.pageContent));
+            return [];
+          },
+        }) as any,
+        assertChromaCollectionReadable: async () => ({ count: 2 }),
+        deletePhysicalChromaCollection: async () => {},
+      },
+    });
+
+    assert.equal(result.indexedFileCount, 2);
+    assert.deepEqual(indexedTexts.sort(), ["First local document", "Second local document"]);
   });
 
   it("removes a deleted document from the active index right away and keeps the index in sync", async () => {

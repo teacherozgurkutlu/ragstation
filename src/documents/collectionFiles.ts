@@ -82,13 +82,42 @@ export function checkUploadName(original: string):
   return { ok: true, name };
 }
 
-/** Files of a collection folder, as the indexer would see them. A missing folder has no files yet. */
-export async function listCollectionFiles(folder: string): Promise<CollectionFile[]> {
+/** Resolve only real directories under the root exposed by the server operator. */
+export async function resolveLocalFolder(root: string, relative: string): Promise<string> {
+  const base = await fs.realpath(root);
+  if (!relative || /[\\\0:]/.test(relative) || (relative !== "." && relative.split("/").some((part) => !part || part.startsWith(".")))) {
+    throw new Error("Invalid local folder.");
+  }
+  const selected = path.resolve(base, relative);
+  if (selected !== base && !isInsideFolder(base, selected)) throw new Error("Invalid local folder.");
+  const real = await fs.realpath(selected);
+  if (real !== selected || !(await fs.stat(real)).isDirectory()) throw new Error("Invalid local folder.");
+  return real;
+}
+
+export async function collectionDocumentSource(
+  runtimeConfig: { uploadsDir: string; localSourceRoot?: string },
+  collectionId: string,
+  localFolders: string[] = [],
+): Promise<{ folder: string; folders?: string[]; readOnly: boolean }> {
+  if (localFolders.length === 0) return { folder: collectionFolder(runtimeConfig, collectionId), readOnly: false };
+  try {
+    const root = runtimeConfig.localSourceRoot;
+    if (!root) throw new Error("No local source root configured.");
+    const folders = await Promise.all(localFolders.map((folder) => resolveLocalFolder(root, folder)));
+    return { folder: await fs.realpath(root), folders, readOnly: true };
+  } catch {
+    throw new Error("A saved local folder is unavailable. In Documents, open Choose local folders and update the selection, or restore the Docker mount.");
+  }
+}
+
+/** Files of a collection folder, as the indexer would see them. */
+export async function listCollectionFiles(folder: string, { allowMissing = true, folders = [folder] } = {}): Promise<CollectionFile[]> {
   let filePaths: string[];
   try {
-    filePaths = await listSourceFilePaths(folder);
+    filePaths = [...new Set((await Promise.all(folders.map(listSourceFilePaths))).flat())];
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if (allowMissing && (error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
 

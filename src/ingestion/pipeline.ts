@@ -37,6 +37,7 @@ export type LoadedFile = { documents: Document[]; warnings: FileWarning[] };
 
 export type AnalyzeIndexingSourceOptions = {
   sourcePath: string;
+  sourceFolders?: string[];
   logEvent?: OperationalLogSink;
   /**
    * Reads, hashes and normalizes one file (default: in this thread). The index build passes the parsing worker's
@@ -60,7 +61,7 @@ export async function analyzeIndexingSource(
   options: AnalyzeIndexingSourceOptions,
 ): Promise<IndexingSourceAnalysis> {
   const sourcePath = path.resolve(options.sourcePath);
-  const sourceFilePaths = await listSourceFilePaths(sourcePath);
+  const sourceFilePaths = [...new Set((await Promise.all((options.sourceFolders ?? [sourcePath]).map(listSourceFilePaths))).flat())];
   const sourceFiles: SourceFileSummary[] = [];
   const unsupportedFiles: UnsupportedSourceFile[] = [];
   const fileWarnings: SourceFileWarning[] = [];

@@ -619,6 +619,10 @@
             <!-- Tab: Documents (files API: GET/POST /v1/admin/collections/:id/files, DELETE .../files/:name) -->
             <div id="tab-files" role="tabpanel" aria-label="Documents" class="tab-content hidden space-y-4">
                 <p id="filesIntro" class="text-sm text-slate-600"></p>
+                <div id="localFolderControls" class="hidden space-y-2">
+                    <button id="btnLocalFolders" type="button" class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50" aria-expanded="false">Choose local folders</button>
+                    <div id="localFolderPicker" class="hidden space-y-2 rounded-lg border border-slate-200 p-3 text-sm"></div>
+                </div>
                 <div id="filesChangedBanner" class="hidden rounded-lg border border-amber-200 bg-amber-50 p-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                     <p id="filesChangedText" class="text-xs text-amber-800"></p>
                     <button id="btnFilesReindex" type="button" class="shrink-0 bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-xs font-bold transition-all shadow-sm">Re-index now</button>

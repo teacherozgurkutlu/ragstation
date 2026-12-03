@@ -126,6 +126,7 @@ export type RagCollection = {
    * default, else the built-in prompt (systemPrompts.ts). Never part of the public /v1/rag DTO.
    */
   systemPrompt?: string;
+  localFolders?: string[];
   /** Embedding the active index was built with; queries must use it. */
   activeEmbeddingProvider?: EmbeddingProvider;
   activeEmbeddingModel?: string;
@@ -320,6 +321,7 @@ export type UpdateCollectionPatch = {
   retrievalDistanceThreshold?: RagCollection["retrievalDistanceThreshold"];
   /** null: back to the default (the tenant's, else the built-in one). */
   systemPrompt?: RagCollection["systemPrompt"] | null;
+  localFolders?: string[];
   activeEmbeddingProvider?: RagCollection["activeEmbeddingProvider"] | null;
   activeEmbeddingModel?: RagCollection["activeEmbeddingModel"] | null;
   activeEmbeddingServiceId?: RagCollection["activeEmbeddingServiceId"] | null;

@@ -42,6 +42,8 @@ services:
       RAG_EMBEDDING_BUILTIN_THREADS: ${RAG_EMBEDDING_BUILTIN_THREADS:-}
       # Set to false to skip the sample collection on the first start.
       RAG_SAMPLE_COLLECTION: ${RAG_SAMPLE_COLLECTION:-}
+      # Optional directory containing selectable sources. Mount it read-only.
+      RAG_LOCAL_SOURCE_ROOT: ${RAG_LOCAL_SOURCE_ROOT:-}
     volumes:
       # Uploaded documents (./data/collections/<collection id>) and the SQLite registry.
       - ./data:/app/data

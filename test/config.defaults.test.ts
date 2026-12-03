@@ -45,6 +45,13 @@ describe("machine settings (.env) and the defaults", () => {
     assert.throws(() => loadConfig({ RAG_CHROMA_URL: "chroma" }), /Invalid RAG_CHROMA_URL/);
   });
 
+  it("reads an explicitly configured absolute local source root", () => {
+    const folder = path.resolve("handbook");
+    assert.equal(loadConfig({ RAG_LOCAL_SOURCE_ROOT: folder }).localSourceRoot, folder);
+    assert.equal(loadConfig({}).localSourceRoot, undefined);
+    assert.throws(() => loadConfig({ RAG_LOCAL_SOURCE_ROOT: "relative" }), /Invalid RAG_LOCAL_SOURCE_ROOT/);
+  });
+
   it("built-in threads: 0 (the default) is automatic, half of the CPUs, 1 to 8", () => {
     assert.equal(resolveBuiltinThreads(0, 12), 6);
     assert.equal(resolveBuiltinThreads(0, 1), 1);

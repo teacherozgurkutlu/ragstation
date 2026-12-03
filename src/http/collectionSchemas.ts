@@ -34,4 +34,5 @@ export const collectionUpdateSchema = z.object({
   embeddingServiceId: z.string().trim().min(1).optional(),
   /** null: back to the default (the tenant's, else the built-in prompt). */
   systemPrompt: systemPromptSchema.nullable().optional(),
+  localFolders: z.array(z.string().min(1).max(1024)).max(32).optional(),
 }).strict();
